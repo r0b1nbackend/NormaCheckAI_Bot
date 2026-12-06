@@ -1,5 +1,9 @@
 """Диалог бота. Транспорт (Telegram) передаётся снаружи функцией send."""
+import logging
+import sys
+
 from . import rules
+from .ai import MAX_QUESTION
 
 SKIP = "Пропустить"
 ICONS = {"fail": "❌", "warn": "⚠️", "ok": "✅", "skip": "⏭"}
@@ -62,12 +66,14 @@ QUESTIONS = {
 
 MENU = [["🏗 Проверить участок", "📋 Чек-лист"],
         ["🔎 Поиск по СП", "📚 Каталог АГСК"],
-        ["🏙 Генплан Алматы", "ℹ️ Помощь"]]
+        ["🏙 Генплан Алматы", "🤖 Спросить ИИ"],
+        ["ℹ️ Помощь"]]
 HELP = ("Предварительная проверка эскиза по СП РК и расчёт ТЭП. 3D-модель не нужна.\n\n"
         "Команды:\n/check — проверить участок\n/list — чек-лист по типу здания\n"
         "/search слова — поиск по сводам правил\n/term слово — определение термина\n"
         "/p код пункт — текст пункта, например /p 3.01-101 4.3.8\n/catalog слово — каталог АГСК-1\n"
-        "/genplan [слова] — показатели и текст Генплана Алматы\n/cancel — отменить ввод\n\n"
+        "/genplan [слова] — показатели и текст Генплана Алматы\n"
+        "/ask вопрос — вопрос ИИ по нормам и градостроительству (можно просто написать вопрос)\n/cancel — отменить ввод\n\n"
         "Это учебный помощник, а не экспертиза: проверяются не все требования, "
         "цифры сверяйте с официальным текстом документа.")
 
@@ -92,9 +98,11 @@ def parse_number(text, kind):
 
 
 class Bot:
-    def __init__(self, db, send):
+    def __init__(self, db, send, ai=None, typing=None):
         self.db = db
         self.send_raw = send
+        self.ai = ai
+        self.typing = typing
         self.sessions = {}
 
     def send(self, chat, text, markup=None):
@@ -111,7 +119,8 @@ class Bot:
         cmd, _, arg = text.partition(" ")
         cmd = cmd.split("@")[0].lower()
         buttons = {"🏗 Проверить участок": "/check", "📋 Чек-лист": "/list", "🔎 Поиск по СП": "/search",
-                   "📚 Каталог АГСК": "/catalog", "🏙 Генплан Алматы": "/genplan", "ℹ️ Помощь": "/help"}
+                   "📚 Каталог АГСК": "/catalog", "🏙 Генплан Алматы": "/genplan", "🤖 Спросить ИИ": "/ask",
+                   "ℹ️ Помощь": "/help"}
         if text in buttons:
             cmd, arg = buttons[text], ""
         arg = arg.strip()
@@ -131,18 +140,61 @@ class Bot:
         elif cmd == "/genplan":
             self.sessions.pop(chat, None)
             self.genplan(chat, arg)
+        elif cmd == "/ask":
+            self.sessions.pop(chat, None)
+            if arg:
+                self.ask_ai(chat, arg)
+            else:
+                self.sessions[chat] = {"mode": "ai"}
+                self.send(chat, "Задайте вопрос по строительным нормам, проектированию или Генплану Алматы.")
         elif cmd == "/p":
             self.show_clause(chat, arg)
         elif chat in self.sessions:
             self.step(chat, text)
+        elif self.ai and not text.startswith("/"):
+            self.ask_ai(chat, text)
         else:
             self.send(chat, "Выберите действие в меню или /help.", keyboard(MENU))
+
+    def ask_ai(self, chat, question):
+        if not self.ai:
+            self.send(chat, "ИИ не подключён: добавьте GEMINI_API_KEY в .env.", keyboard(MENU))
+            return
+        if len(question) > MAX_QUESTION:
+            self.send(chat, f"Вопрос слишком длинный, сократите до {MAX_QUESTION} символов.")
+            return
+        if self.typing:
+            try:
+                self.typing(chat)
+            except Exception:
+                pass
+        try:
+            sources = [f"[{src}]\n{cut(body, 1200)}" for src, body, _ in self.db.search_context(question)]
+        except Exception:
+            logging.error("Поиск контекста для ИИ: %s", sys.exc_info()[0].__name__)
+            sources = []
+        try:
+            answer = self.ai.ask(question, sources)
+        except Exception:
+            logging.error("Ошибка Gemini: %s", sys.exc_info()[0].__name__)
+            self.send(chat, "ИИ сейчас недоступен, попробуйте позже.", keyboard(MENU))
+            return
+        if answer is None:
+            self.send(chat, "Я отвечаю только на вопросы о строительных нормах РК, проектировании "
+                            "и Генплане Алматы. Переформулируйте вопрос или выберите действие в меню.",
+                      keyboard(MENU))
+        else:
+            self.send(chat, "🤖 " + answer, keyboard(MENU))
 
     def step(self, chat, text):
         s = self.sessions[chat]
         if s["mode"] == "lookup":
             del self.sessions[chat]
             self.lookup(chat, s["cmd"], text)
+            return
+        if s["mode"] == "ai":
+            del self.sessions[chat]
+            self.ask_ai(chat, text)
             return
         if "type" not in s:
             btype = next((k for k, v in rules.TYPES.items() if v == text), None)

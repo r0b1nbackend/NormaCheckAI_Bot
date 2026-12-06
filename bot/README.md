@@ -14,6 +14,8 @@ PostgreSQL 18 с базой `almaty_genplan` должен быть запуще�
 - `genplan_bot/rules.py` — нормы, расчёты, чек-листы (каждая норма со ссылкой и страницей PDF)
 - `genplan_bot/db.py` — запросы к схемам `genplan` и `normative`
 - `genplan_bot/bot.py` — диалог
+- `genplan_bot/ai.py` — ответы Gemini (GEMINI_API_KEY в .env). Свободный текст или /ask уходит в Gemini
+  вместе с найденными пунктами СП и Генплана; вопросы не по теме бот отклоняет
 - `main.py` — настройки и связь с Telegram
 - `tests/` — тесты расчётов: `python -m unittest discover tests`
 

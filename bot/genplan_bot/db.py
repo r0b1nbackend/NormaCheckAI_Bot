@@ -22,7 +22,7 @@ class Database:
     def _connect(self):
         self.conn = psycopg.connect(
             host=self.cfg.get("DB_HOST") or "localhost", port=self.port,
-            dbname=self.cfg.get("DB_NAME") or "almaty_genplan",
+            dbname=self.cfg.get("DB_NAME") or "almaty_genplan_full",
             user=self.cfg.get("DB_USER") or "postgres",
             password=self.cfg.get("DB_PASSWORD") or "",
             autocommit=True, connect_timeout=5,
@@ -53,6 +53,23 @@ class Database:
                ORDER BY ts_rank(to_tsvector('russian', c.body), plainto_tsquery('russian', %s)) DESC,
                         c.clause_id
                LIMIT %s""", (text, text, limit))
+
+    def search_context(self, text, limit=6):
+        """Фрагменты СП и Генплана для ИИ. Слова вопроса ищутся через ИЛИ, лучшие по рангу."""
+        return self.query(
+            """WITH q AS (SELECT nullif(replace(plainto_tsquery('russian', %s)::text, '&', '|'), '')::tsquery AS q)
+               SELECT * FROM (
+                 SELECT d.code || ', п. ' || coalesce(c.number, '—') || ', стр. ' || c.page AS src,
+                        c.body, ts_rank(to_tsvector('russian', c.body), q.q) AS r
+                 FROM normative.clause c
+                 JOIN normative.doc_section s USING (section_id)
+                 JOIN normative.document d USING (document_id), q
+                 WHERE to_tsvector('russian', c.body) @@ q.q
+                 UNION ALL
+                 SELECT 'Генплан Алматы: ' || s.title, p.body, ts_rank(to_tsvector('russian', p.body), q.q)
+                 FROM genplan.paragraph p JOIN genplan.section s USING (section_id), q
+                 WHERE to_tsvector('russian', p.body) @@ q.q
+               ) t ORDER BY r DESC LIMIT %s""", (text, limit))
 
     def search_terms(self, text, limit=5):
         return self.query(

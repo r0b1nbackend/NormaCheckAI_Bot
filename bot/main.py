@@ -22,7 +22,7 @@ def load_config():
                 if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
                     value = value[1:-1]  # BOT_TOKEN='...' или "..."
                 cfg[key.strip()] = value
-    cfg.update({k: v for k, v in os.environ.items() if k == "BOT_TOKEN" or k.startswith("DB_")})
+    cfg.update({k: v for k, v in os.environ.items() if k == "BOT_TOKEN" or k.startswith(("DB_", "GEMINI_"))})
     return cfg
 
 
@@ -83,7 +83,15 @@ def main():
     except urllib.error.URLError as e:
         sys.exit(f"Нет связи с api.telegram.org: {e.reason}")
     logging.info("База подключена (порт %s). Бот @%s запущен. Остановка: Ctrl+C", db.port, me["username"])
-    bot = Bot(db, api.send)
+    ai = None
+    if cfg.get("GEMINI_API_KEY"):
+        from genplan_bot.ai import Gemini
+        model = cfg.get("GEMINI_MODEL") or "gemini-3.5-flash"
+        ai = Gemini(cfg["GEMINI_API_KEY"], model)
+        logging.info("ИИ Gemini подключён (%s)", model)
+    else:
+        logging.info("GEMINI_API_KEY не задан: ИИ-ответы выключены")
+    bot = Bot(db, api.send, ai, lambda chat: api.call("sendChatAction", chat_id=chat, action="typing"))
     offset = 0
     while True:
         try:
